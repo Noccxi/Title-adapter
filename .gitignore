@@ -76,11 +76,10 @@
 *.swp
 Thumbs.db
 .DS_Store
-.patch
 
-#Random logs
+# Logs de pruebas
 victory-run*
 *.log
 
-#Bitmap references
+# Parches de referencia
 *.patch
