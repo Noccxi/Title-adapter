@@ -76,3 +76,11 @@
 *.swp
 Thumbs.db
 .DS_Store
+.patch
+
+#Random logs
+victory-run*
+*.log
+
+#Bitmap references
+*.patch
