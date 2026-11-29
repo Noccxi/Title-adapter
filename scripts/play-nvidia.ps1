@@ -39,7 +39,9 @@ $settings = @{
     VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
     VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'
     VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
-    VICTORY_CARD_BUFFERS_MIN_MB = '1'
+    # Copia en la tarjeta de todo búfer del juego (64 KB o más): los chicos son
+    # los que los shaders leen miles de veces por cuadro. Replay: 62 -> 26 ms de GPU.
+    VICTORY_CARD_BUFFERS_MIN_KB = '64'
     VICTORY_THIN = '1'; VICTORY_JOIN_PARTS = '8'; VICTORY_UPLOAD_AHEAD = '1'
     # Pipelines: 12 hilos a prioridad normal, se anotan para `victory warm`
     VICTORY_PIPELINE_BOOK = '1'; VICTORY_PIPELINE_LOWEST = '0'; VICTORY_PIPELINE_WORKERS = '12'; VICTORY_PIPELINE_SLOW = '0'
