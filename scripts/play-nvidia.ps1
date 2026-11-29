@@ -2,15 +2,16 @@
 #   scripts\play-nvidia.ps1 -Exe <ruta de game_scarlett_master.exe>
 #
 # Diferencias contra scripts\play.ps1:
-#   - Parches del renderizador 1, 2, 5, 6 y 7 encendidos (VICTORY_PORT_*). El #1 quita la espera
-#     del heap de constantes de 174 MB, que en NVIDIA se come ~230-330 ms de cada cuadro.
+#   - Parches del renderizador 2, 5, 6 y 7 encendidos (VICTORY_PORT_*). El #1 va apagado: en la RTX 5080
+#     la tarjeta leia esos 185 MB por el bus y el cuadro iba mas lento (3.1 contra 4.2 fps).
 #   - Release por defecto (diag es mas lento; usalo solo para sacar logs con -Build diag).
 #   - VICTORY_CARD_AWAKE apagado (medido mas lento en NVIDIA: 17.4 contra 19.0 fps).
 #   - Siempre las rutas rapidas (lo que -Safe quitaba).
 #   - Adaptador NVIDIA elegido por defecto.
 #
 # -NoPorts      sin los parches del renderizador (para comparar, o si algo se rompe)
-# -NoPort 1,5   apaga solo algunos parches (1 CONSTANTS, 2 DESCRIPTORS, 5 CBV, 6 GUARD, 7 JOURNAL)
+# -NoPort 5     apaga solo algunos parches (1 CONSTANTS, 2 DESCRIPTORS, 5 CBV, 6 GUARD, 7 JOURNAL); por defecto 1
+#               (-NoPort 0 los enciende todos)
 # -SeriesS      perfil Series S (menos resolucion interna, mas rapido)
 # -Fps 60       deja al titulo pasar de 30 fps (sin esto se queda en su tope de 30)
 # -Build diag   build de diagnostico (mas lento, pero el log explica en que se va el cuadro)
@@ -20,7 +21,7 @@
 param(
     [Parameter(Mandatory)][string]$Exe,
     [switch]$NoPorts,
-    [int[]]$NoPort = @(),
+    [int[]]$NoPort = @(1),
     [switch]$SeriesS,
     [switch]$RayTracing,
     [ValidateRange(0, 240)][int]$Fps = 0,
@@ -39,6 +40,9 @@ $settings = @{
     # Pipelines: 12 hilos a prioridad normal, se anotan para `victory warm`
     VICTORY_PIPELINE_BOOK = '1'; VICTORY_PIPELINE_LOWEST = '0'; VICTORY_PIPELINE_WORKERS = '12'; VICTORY_PIPELINE_SLOW = '0'
     VICTORY_D3D12_ADAPTER = 'NVIDIA'
+    # Log sin las lineas repetidas de cada cuadro (texturas re-subidas, primer uso de pipelines, vistas de
+    # profundidad): escribirlas a stderr costaba 5-7 % del hilo de envio. Las lineas de estadisticas siguen.
+    VICTORY_LOG = 'info,victory_gpu::draw=error,victory_gpu::pipeline=warn,victory_gpu::pipeline::host=warn,victory_gpu::descriptor::host=warn,victory_gpu::port_descriptors=error'
 }
 # (Pares numero/switch en una lista: con [ordered]@{} un indice entero se lee como posicion, no como llave,
 # y solo se encendian el 2 y el 5.)
@@ -75,6 +79,7 @@ Write-Host "Log: $log"
 $Exe = (Resolve-Path $Exe).Path
 $console = if ($SeriesS) { 'series-s' } else { 'series-x' }
 Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml se busca aqui
-try { & $victory run $Exe --execute --console $console 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line } }
+# Todo va al log; a la ventana solo errores y los avisos de la capa (pintar cada linea en la consola es lento).
+try { & $victory run $Exe --execute --console $console 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); if ($line -match 'ERROR|panicked|^VIctory:') { $line } } }
 finally { Pop-Location; $writer.Dispose() }
 exit $LASTEXITCODE
