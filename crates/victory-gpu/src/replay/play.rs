@@ -651,15 +651,15 @@ impl Player {
             *at = Instant::now();
         };
         let mut at = Instant::now();
-        player.make_resources(options.buffers, &options.only_buffers)?;
+        player.make_resources(options.buffers, &options.only_buffers).map_err(|e| player.failed(e, "resources"))?;
         step("resources", &mut at);
-        player.make_pipelines(options.shaders.as_deref())?;
+        player.make_pipelines(options.shaders.as_deref()).map_err(|e| player.failed(e, "pipelines"))?;
         step("pipelines", &mut at);
-        player.make_descriptors()?;
+        player.make_descriptors().map_err(|e| player.failed(e, "descriptors"))?;
         step("descriptors", &mut at);
-        player.load_contents()?;
+        player.load_contents().map_err(|e| player.failed(e, "contents"))?;
         step("contents", &mut at);
-        player.make_masters(options.buffers, options.restore)?;
+        player.make_masters(options.buffers, options.restore).map_err(|e| player.failed(e, "copies to restore from"))?;
         step("copies to restore from", &mut at);
         let steps: Vec<String> = steps
             .iter()
@@ -683,6 +683,17 @@ impl Player {
         Ok(player)
     }
 
+    /// `e` from the loading step `what`, with what the debug layer said
+    /// (`--debug-layer`): a lost card says only that the GPU no longer
+    /// answers, not in which step, nor which call was wrong.
+    fn failed(&self, e: anyhow::Error, what: &str) -> anyhow::Error {
+        let e = match self.info.as_ref().map(debug_messages) {
+            Some(m) if !m.is_empty() => e.context(format!("the debug layer said:\n  {}", m.join("\n  "))),
+            _ => e,
+        };
+        e.context(format!("loading the capture: {what}"))
+    }
+    
     fn note(&mut self, n: String) {
         tracing::warn!("{n}");
         self.notes.push(n);

@@ -189,6 +189,11 @@ unsafe fn wait_for_all(host: &Host, list: &ID3D12GraphicsCommandList) {
         };
         known.is_ok() && o.EnhancedBarriersSupported.as_bool()
     });
+    // The frame recorder does not record enhanced barriers (docs/replay.md,
+    // "Limits"): while it is on, the older pair below, which it does record,
+    // so that a replay waits where the game did.
+    #[cfg(feature = "diagnostics")]
+    let enhanced = enhanced && !crate::replay::record::on();
     // SAFETY: the caller's.
     unsafe {
         if enhanced && let Ok(list) = list.cast::<ID3D12GraphicsCommandList7>() {

@@ -5760,11 +5760,19 @@ struct Spare(ID3D12Resource, *mut u8);
 // own mapping, used by one copy at a time.
 unsafe impl Send for Spare {}
 
-/// Spare buffers by their size (`VICTORY_VIEW_SPARE_MB`, 256 MB by default;
-/// `0`: none kept, every copy gets a new buffer as before).
+/// Spare buffers by their size (`VICTORY_VIEW_SPARE_MB`, 64 MB by default;
+/// `0`: none kept, every copy gets a new buffer as before). `bytes` counts
+/// what they really hold: a buffer of its own takes 64 KiB at the least, and
+/// most of these are a few hundred bytes (5,000 of them were 330 MB, counted
+/// as 16).
 struct Spares {
     by_size: BTreeMap<u64, Vec<Spare>>,
     bytes: u64,
+}
+
+/// What a buffer of its own of `size` bytes takes.
+fn footprint(size: u64) -> u64 {
+    size.next_multiple_of(64 << 10)
 }
 
 impl Spares {
@@ -5774,7 +5782,7 @@ impl Spares {
         if list.is_empty() {
             self.by_size.remove(&size);
         }
-        self.bytes -= size;
+        self.bytes -= footprint(size);
         Some(spare)
     }
 }
@@ -5785,7 +5793,7 @@ static EXACT_SPARE: Mutex<Spares> = Mutex::new(Spares { by_size: BTreeMap::new()
 fn spare_most() -> u64 {
     static MOST: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MOST.get_or_init(|| {
-        std::env::var("VICTORY_VIEW_SPARE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(256) << 20
+        std::env::var("VICTORY_VIEW_SPARE_MB").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64) << 20
     })
 }
 
@@ -5808,10 +5816,10 @@ fn exact_spare(shadow: Arc<Shadow>) {
         return;
     };
     let mut spares = EXACT_SPARE.lock().unwrap_or_else(|e| e.into_inner());
-    if spares.bytes + size > spare_most() {
+    if spares.bytes + footprint(size) > spare_most() {
         return;
     }
-    spares.bytes += size;
+    spares.bytes += footprint(size);
     spares.by_size.entry(size).or_default().push(spare);
 }
 

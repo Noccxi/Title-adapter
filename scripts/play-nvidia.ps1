@@ -17,6 +17,8 @@
 # -Build diag   build de diagnostico (mas lento, pero el log explica en que se va el cuadro)
 # -Sample       muestrea las pilas de los hilos mas ocupados de los 120 a los 180 s (en que funcion se va el tiempo);
 #               escribe profile-<fecha>.txt junto al log
+# -Timeline     linea de tiempo de 3 cuadros (hilos, esperas y la GPU): timeline-<fecha>.json y .txt junto al log
+#               (solo con -Build diag). -TimelineAt 240: a los 240 s (150 por defecto); hay que estar ya en el mundo
 # -More         otros switches: -More @{VICTORY_PANEL='1'}
 param(
     [Parameter(Mandatory)][string]$Exe,
@@ -27,6 +29,8 @@ param(
     [ValidateRange(0, 240)][int]$Fps = 0,
     [ValidateSet('diag', 'release')][string]$Build = 'release',
     [switch]$Sample,
+    [switch]$Timeline,
+    [ValidateRange(10, 3600)][int]$TimelineAt = 150,
     [hashtable]$More = @{}
 )
 $settings = @{
@@ -58,6 +62,7 @@ if ($Fps -gt 0) {
 }
 $logs = Join-Path $env:LOCALAPPDATA 'victory\logs'; New-Item -ItemType Directory -Force $logs | Out-Null
 $stamp = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
+if ($Timeline) { $settings.VICTORY_TIMELINE = "$TimelineAt,3,$(Join-Path $logs "timeline-$stamp.json")" }
 if ($Sample) { $settings.VICTORY_PROFILE = "120,180,5,$(Join-Path $logs "profile-$stamp.txt")" }
 foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
 
