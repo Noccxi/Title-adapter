@@ -1,6 +1,7 @@
 # Starts the title with the settings this fork is played with (README.md, "How to run it").
 #   scripts\play.ps1 -Exe <path of your own copy's executable>
 # -Safe         without the newer, faster ways (the first thing to try when something is wrong)
+# -Nvidia       NVIDIA card: picks it, shorter texture staging per frame (frame times), card buffers from 64 KiB
 # -RayTracing   the title's own ray-traced indirect light: lit interiors, about a third slower
 # -SeriesS      the Series S profile (less memory; may stop at the loading screen)
 # -Fsr4K        PC FidelityFX 4.1.2 at 3840x2160 (quality, balanced or performance)
@@ -9,6 +10,7 @@
 # Run it from a normal window, not as administrator: the driver then keeps its shader cache elsewhere.
 param(
     [Parameter(Mandatory)][string]$Exe,
+    [switch]$Nvidia,
     [switch]$Safe,
     [switch]$RayTracing,
     [switch]$SeriesS,
@@ -27,6 +29,17 @@ if ($Safe) {
     $settings.VICTORY_UNDER_WIDE = '0'; $settings.VICTORY_LAND_ECHO = '0'
 } else {
     $settings.VICTORY_THIN = '1'; $settings.VICTORY_JOIN_PARTS = '8'; $settings.VICTORY_UPLOAD_AHEAD = '1'
+}
+if ($Nvidia) {
+    # From trustno1-coder/VIctory-NVIDIA's launcher (scripts/play-foxhound.ps1), measured there on RTX cards:
+    # textures staged at most 16 ms a pass and no 3x catch-up (the default, 250 ms x 3, can hold a frame for
+    # up to ~750 ms while the title streams); textures may show a little later.
+    $settings.VICTORY_TEXTURE_STAGE_MS = '16'; $settings.VICTORY_TEXTURE_CATCHUP = '0'
+    # Title buffers of 64 KiB and up kept in the card's memory, not read across the bus by every shader.
+    $settings.VICTORY_CARD_BUFFERS_MIN_KB = '64'
+    # One oversized indirect record no longer empties every later draw of its list.
+    $settings.VICTORY_INDIRECT_REST = '0'
+    $settings.VICTORY_D3D12_ADAPTER = 'NVIDIA'
 }
 if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
 if ($Fsr4K) { $settings.VICTORY_FSR_4K = $Fsr4K.ToLowerInvariant() }

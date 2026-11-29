@@ -1,0 +1,80 @@
+# Lanzador para la RTX 5080 (rama fix-nvidia-performance).
+#   scripts\play-nvidia.ps1 -Exe <ruta de game_scarlett_master.exe>
+#
+# Diferencias contra scripts\play.ps1:
+#   - Parches del renderizador 1, 2, 5, 6 y 7 encendidos (VICTORY_PORT_*). El #1 quita la espera
+#     del heap de constantes de 174 MB, que en NVIDIA se come ~230-330 ms de cada cuadro.
+#   - Release por defecto (diag es mas lento; usalo solo para sacar logs con -Build diag).
+#   - VICTORY_CARD_AWAKE apagado (medido mas lento en NVIDIA: 17.4 contra 19.0 fps).
+#   - Siempre las rutas rapidas (lo que -Safe quitaba).
+#   - Adaptador NVIDIA elegido por defecto.
+#
+# -NoPorts      sin los parches del renderizador (para comparar, o si algo se rompe)
+# -NoPort 1,5   apaga solo algunos parches (1 CONSTANTS, 2 DESCRIPTORS, 5 CBV, 6 GUARD, 7 JOURNAL)
+# -SeriesS      perfil Series S (menos resolucion interna, mas rapido)
+# -Fps 60       deja al titulo pasar de 30 fps (sin esto se queda en su tope de 30)
+# -Build diag   build de diagnostico (mas lento, pero el log explica en que se va el cuadro)
+# -Sample       muestrea las pilas de los hilos mas ocupados de los 120 a los 180 s (en que funcion se va el tiempo);
+#               escribe profile-<fecha>.txt junto al log
+# -More         otros switches: -More @{VICTORY_PANEL='1'}
+param(
+    [Parameter(Mandatory)][string]$Exe,
+    [switch]$NoPorts,
+    [int[]]$NoPort = @(),
+    [switch]$SeriesS,
+    [switch]$RayTracing,
+    [ValidateRange(0, 240)][int]$Fps = 0,
+    [ValidateSet('diag', 'release')][string]$Build = 'release',
+    [switch]$Sample,
+    [hashtable]$More = @{}
+)
+$settings = @{
+    # Maquinaria de envios y copias (igual que play.ps1, sin -Safe)
+    VICTORY_TEXTURE_NO_WAIT = '1'; VICTORY_RELAY = '2'; VICTORY_WIDE_BACK = '1'; VICTORY_CARD_REHASH_RUNS = '1'
+    VICTORY_JOIN_COPIES = '1'; VICTORY_INDIRECT_WINDOW = '1'; VICTORY_RELAY_COPY = '1'; VICTORY_CARD_STEPS = '2'
+    VICTORY_INDIRECT_BATCH = '2'; VICTORY_MAP_THREADS = '1'; VICTORY_TITLE_PRIORITIES = '0'
+    VICTORY_SHOW_AFTER = '1'; VICTORY_AMBIENT = '0.8'; VICTORY_D3D12_DRED = 'light'
+    VICTORY_CARD_BUFFERS_MIN_MB = '1'
+    VICTORY_THIN = '1'; VICTORY_JOIN_PARTS = '8'; VICTORY_UPLOAD_AHEAD = '1'
+    # Pipelines: 12 hilos a prioridad normal, se anotan para `victory warm`
+    VICTORY_PIPELINE_BOOK = '1'; VICTORY_PIPELINE_LOWEST = '0'; VICTORY_PIPELINE_WORKERS = '12'; VICTORY_PIPELINE_SLOW = '0'
+    VICTORY_D3D12_ADAPTER = 'NVIDIA'
+}
+# (Pares numero/switch en una lista: con [ordered]@{} un indice entero se lee como posicion, no como llave,
+# y solo se encendian el 2 y el 5.)
+$ports = @(@(1, 'VICTORY_PORT_CONSTANTS'), @(2, 'VICTORY_PORT_DESCRIPTORS'), @(5, 'VICTORY_PORT_CBV'), @(6, 'VICTORY_PORT_GUARD'), @(7, 'VICTORY_PORT_JOURNAL'))
+if (-not $NoPorts) {
+    foreach ($p in $ports) { if ($p[0] -notin $NoPort) { $settings[$p[1]] = '1' } }
+}
+$on = @($ports | Where-Object { $settings[$_[1]] -eq '1' } | ForEach-Object { $_[0] })
+Write-Host ("Parches encendidos: " + $(if ($on) { $on -join ', ' } else { 'ninguno' }))
+if ($RayTracing) { $settings.VICTORY_BVH_BUILDER = '1' }
+if ($Fps -gt 0) {
+    $settings.VICTORY_FRAME_INTERVAL_MS = ([math]::Round(1000 / $Fps, 3)).ToString([Globalization.CultureInfo]::InvariantCulture)
+}
+$logs = Join-Path $env:LOCALAPPDATA 'victory\logs'; New-Item -ItemType Directory -Force $logs | Out-Null
+$stamp = '{0:yyyyMMdd-HHmmss}' -f (Get-Date)
+if ($Sample) { $settings.VICTORY_PROFILE = "120,180,5,$(Join-Path $logs "profile-$stamp.txt")" }
+foreach ($k in $More.Keys) { $settings[$k] = $More[$k] }
+
+$victory = Join-Path $PSScriptRoot "..\target\$Build\victory.exe"
+if (-not (Test-Path $victory)) {
+    $how = if ($Build -eq 'diag') { 'cargo build --locked --profile diag -p victory --features diagnostics' } else { 'cargo build --release --locked -p victory' }
+    Write-Host "No existe $victory. Compilalo primero: $how"; exit 1
+}
+if (-not (Test-Path $Exe)) { Write-Host "No existe $Exe."; exit 1 }
+$paths = 'VICTORY_CONFIG', 'VICTORY_GAME_DIR', 'VICTORY_CACHE_DIR', 'VICTORY_DATA_DIR', 'VICTORY_FIDELITYFX_DIR'
+Get-ChildItem Env:VICTORY_* -ErrorAction SilentlyContinue | Where-Object { $_.Name -notin $paths } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
+foreach ($k in $settings.Keys) { Set-Item "Env:$k" $settings[$k] }
+
+$log = Join-Path $logs "victory-nvidia-$stamp.log"
+$writer = [IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false)); $writer.AutoFlush = $true
+$writer.WriteLine("# build=$Build switches: " + (($settings.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' '))
+Write-Host "Log: $log"
+
+$Exe = (Resolve-Path $Exe).Path
+$console = if ($SeriesS) { 'series-s' } else { 'series-x' }
+Push-Location (Join-Path $PSScriptRoot '..')   # victory.toml se busca aqui
+try { & $victory run $Exe --execute --console $console 2>&1 | ForEach-Object { $line = "$_"; $writer.WriteLine($line); $line } }
+finally { Pop-Location; $writer.Dispose() }
+exit $LASTEXITCODE
