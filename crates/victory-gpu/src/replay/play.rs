@@ -694,6 +694,25 @@ impl Player {
         e.context(format!("loading the capture: {what}"))
     }
     
+    /// A part of the capture's contents, for an error: the resource, where it
+    /// lives and what it is.
+        fn describe_content(&self, c: &Content, i: usize, of: usize) -> String {
+        let Some(r) = self.objects.get(&c.res).map(|o| &self.frame.resources[o.index]) else {
+            return format!("contents part {i} of {of}: resource {} (not made)", c.res);
+        };
+        let heap = match &r.place {
+            Place::Placed { heap, .. } => match self.frame.heaps.iter().find(|h| h.id == *heap) {
+                Some(h) => format!(" (heap {:?}, {} bytes, flags {:#x})", h.props, h.size, h.flags),
+                None => String::new(),
+            },
+            _ => String::new(),
+        };
+        format!(
+            "contents part {i} of {of}: resource {} {:?}, {:?}{heap}, {:?}; {} bytes from subresource {} ({} of them)",
+            r.id, r.name, r.place, r.desc, c.len, c.first, c.count
+        )
+    }
+
     fn note(&mut self, n: String) {
         tracing::warn!("{n}");
         self.notes.push(n);
@@ -778,8 +797,10 @@ impl Player {
                 _ => gpu::to_props(p),
             }
         };
-        // Flags a replay has no use for: sharing, display, not zeroed.
-        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x1000;
+        // Flags a replay has no use for: sharing, display, not zeroed, and
+        // made not resident (the layer makes such ones resident itself; the
+        // replay never does, and its first copy into one hung an RTX 5080).
+        const DROP: i32 = 0x1 | 0x8 | 0x20 | 0x800 | 0x1000;
         let used_by_buffers_only: HashSet<u32> = {
             let mut textures = HashSet::new();
             for r in &self.frame.resources {
@@ -1504,20 +1525,43 @@ impl Player {
             .map(|c| (c.clone(), c.len, c.file))
             .collect();
         let missing = self.frame.contents.len() - textures.len();
-        self.worker.run(|list| {
-            // SAFETY: an open list; live resources.
-            unsafe {
-                for all in early.chunks(1000) {
-                    list.ResourceBarrier(all);
-                }
-                list.ResourceBarrier(&[alias()]);
-                for all in into.chunks(1000) {
-                    list.ResourceBarrier(all);
-                }
+        // VICTORY_REPLAY_ONE_BY_ONE=1: each group of barriers and each part of
+        // the contents sent on its own and waited for, so that a lost card
+        // names what it was doing (loading hangs on an RTX 5080, with no
+        // wrong call the debug layer sees). Slow: minutes.
+        let one_by_one = std::env::var("VICTORY_REPLAY_ONE_BY_ONE").is_ok_and(|v| v.trim() != "0");
+        if one_by_one {
+            for (k, all) in early.chunks(1000).enumerate() {
+                // SAFETY: an open list; live resources.
+                self.worker
+                    .run(|list| unsafe { list.ResourceBarrier(all) })
+                    .with_context(|| format!("barriers of idle aliases, group {k} of {}", early.len().div_ceil(1000)))?;
             }
-        })?;
+            // SAFETY: an open list.
+            self.worker.run(|list| unsafe { list.ResourceBarrier(&[alias()]) }).context("the aliasing barrier")?;
+            for (k, all) in into.chunks(1000).enumerate() {
+                // SAFETY: an open list; live resources.
+                self.worker
+                    .run(|list| unsafe { list.ResourceBarrier(all) })
+                    .with_context(|| format!("barriers into the copy state, group {k} of {}", into.len().div_ceil(1000)))?;
+            }
+            tracing::info!("contents one by one: {} barriers done, {} parts to copy", early.len() + into.len() + 1, textures.len());
+        } else {
+            self.worker.run(|list| {
+                // SAFETY: an open list; live resources.
+                unsafe {
+                    for all in early.chunks(1000) {
+                        list.ResourceBarrier(all);
+                    }
+                    list.ResourceBarrier(&[alias()]);
+                    for all in into.chunks(1000) {
+                        list.ResourceBarrier(all);
+                    }
+                }
+            })?;
+        }
         let file = File::open(self.folder.join("contents.bin"))?;
-        self.upload(&textures, &file, |player, list, parts, staging| {
+        let copy = |player: &Player, list: &ID3D12GraphicsCommandList, parts: &[(&Content, u64, u64)], staging: &ID3D12Resource| {
             for (c, len, at) in parts {
                 let Some(o) = player.objects.get(&c.res) else {
                     continue;
@@ -1549,7 +1593,18 @@ impl Player {
                     }
                 }
             }
-        })?;
+        };
+        if one_by_one {
+            for (i, t) in textures.iter().enumerate() {
+                if i % 2000 == 0 {
+                    tracing::info!("contents one by one: part {i} of {}", textures.len());
+                }
+                self.upload(std::slice::from_ref(t), &file, copy)
+                    .with_context(|| self.describe_content(&t.0, i, textures.len()))?;
+            }
+        } else {
+            self.upload(&textures, &file, copy)?;
+        }
         // To the states of the frame's start.
         let mut back = Vec::new();
         for r in &self.frame.resources {
